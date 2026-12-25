@@ -457,10 +457,7 @@ make lint-web
 | Настройки | `.env` | `api/.env` |
 | Порты в разработке | сайт 8050 | сайт 3000, Laravel 8050 |
 | Порт в production | Laravel | только сайт |
-| Миграции в production | при запуске приложения | отдельный контейнер |
-| Загруженные файлы в production | внутри контейнера | в отдельном томе |
-| Команды контейнера PHP | `shell-php`, `logs-php` | `shell`, `logs-app` |
-| Команды сайта | `npm-install`, `npm-dev`, `npm-build` | `npm-web-install`, `npm-web-require`, `npm-web`, `logs-web`, `shell-web` |
+| Команды фронтенда | `npm-install`, `npm-require`, `npm`, `logs-node`, `shell-node` | `npm-web-install`, `npm-web-require`, `npm-web`, `logs-web`, `shell-web` |
 
 ---
 
