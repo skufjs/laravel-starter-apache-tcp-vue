@@ -1,0 +1,225 @@
+# Production. На сервере (Dokploy) используется только этот файл.
+# container_name не задан: так на одном сервере уживаются несколько окружений,
+# а очередь можно запустить в нескольких копиях.
+
+# Laravel видит только перечисленные здесь переменные. Нужна новая — добавьте её сюда
+x-laravel-env: &laravel-env
+  APP_NAME: ${APP_NAME:-Laravel}
+  APP_ENV: production
+  APP_DEBUG: "false"
+  APP_KEY: ${APP_KEY:?}
+  APP_URL: ${APP_URL:?}
+  APP_LOCALE: ${APP_LOCALE:-en}
+  APP_FALLBACK_LOCALE: ${APP_FALLBACK_LOCALE:-en}
+
+  LOG_CHANNEL: stderr
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
+  DB_CONNECTION: pgsql
+  DB_HOST: ${DB_HOST:?}
+  DB_PORT: ${DB_PORT:-5432}
+  DB_DATABASE: ${DB_DATABASE:?}
+  DB_USERNAME: ${DB_USERNAME:?}
+  DB_PASSWORD: ${DB_PASSWORD:?}
+
+  REDIS_CLIENT: phpredis
+  REDIS_HOST: ${REDIS_HOST:?}
+  REDIS_PORT: ${REDIS_PORT:-6379}
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+
+  CACHE_STORE: redis
+  QUEUE_CONNECTION: redis
+  SESSION_DRIVER: redis
+  SESSION_LIFETIME: ${SESSION_LIFETIME:-120}
+
+  FILESYSTEM_DISK: ${FILESYSTEM_DISK:-local}
+
+  MAIL_MAILER: ${MAIL_MAILER:-log}
+  MAIL_SCHEME: ${MAIL_SCHEME:-null}
+  MAIL_HOST: ${MAIL_HOST:-127.0.0.1}
+  MAIL_PORT: ${MAIL_PORT:-2525}
+  MAIL_USERNAME: ${MAIL_USERNAME:-null}
+  MAIL_PASSWORD: ${MAIL_PASSWORD:-null}
+  MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-hello@example.com}
+  MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Laravel}
+
+services:
+  # Сайт на Vue: Nginx отдаёт готовые файлы и передаёт /api/** в Laravel.
+  # Единственный сервис, на который указывает домен
+  laravel-web-apache-tcp-vue:
+    build:
+      context: ./web
+      dockerfile: docker/nginx.Dockerfile
+      target: production
+    image: laravel-web-apache-tcp-vue:latest
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      # Читается при запуске: адрес API можно поменять без пересборки образа
+      API_URL: ${API_URL:-http://laravel-apache-tcp-vue}
+    networks:
+      - laravel-apache-tcp-vue-network
+    depends_on:
+      laravel-apache-tcp-vue:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Apache: принимает HTTP-запросы к API и передаёт их в PHP-FPM
+  laravel-apache-tcp-vue:
+    build:
+      context: ./api
+      dockerfile: docker/httpd.Dockerfile
+      target: production
+    image: laravel-apache-tcp-vue:latest
+    pull_policy: never
+    restart: unless-stopped
+    volumes:
+      # Загруженные файлы: Apache сам отдаёт /storage/**
+      - storage-app-prod:/var/www/laravel/storage/app:ro
+    networks:
+      - laravel-apache-tcp-vue-network
+    depends_on:
+      laravel-php-apache-tcp-vue:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/up || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Приложение Laravel (PHP-FPM)
+  laravel-php-apache-tcp-vue:
+    build:
+      context: ./api
+      dockerfile: docker/php.Dockerfile
+      target: production
+    image: laravel-php-apache-tcp-vue:latest
+    pull_policy: never
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *laravel-env
+    volumes:
+      - storage-app-prod:/var/www/laravel/storage/app
+    # optimize запоминает настройки и маршруты, поэтому выполняется при запуске
+    command: [ "sh", "-c", "php artisan optimize && exec php-fpm -F" ]
+    networks:
+      - laravel-apache-tcp-vue-network
+    depends_on:
+      laravel-migrate-apache-tcp-vue:
+        condition: service_completed_successfully
+      laravel-redis-apache-tcp-vue:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "SCRIPT_NAME=/ping SCRIPT_FILENAME=/ping REQUEST_METHOD=GET cgi-fcgi -bind -connect 127.0.0.1:9000 | grep -q pong" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Очередь — фоновые задачи
+  laravel-queue-apache-tcp-vue:
+    image: laravel-php-apache-tcp-vue:latest
+    pull_policy: never
+    init: true
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    # Должно быть больше самой долгой задачи: иначе она прервётся на середине
+    stop_grace_period: 60s
+    environment:
+      <<: *laravel-env
+    volumes:
+      - storage-app-prod:/var/www/laravel/storage/app
+    command: [ "php", "artisan", "queue:work", "--tries=3", "--timeout=50", "--max-time=3600" ]
+    networks:
+      - laravel-apache-tcp-vue-network
+    depends_on:
+      laravel-php-apache-tcp-vue:
+        condition: service_healthy
+
+  # Планировщик — задачи по расписанию
+  laravel-scheduler-apache-tcp-vue:
+    image: laravel-php-apache-tcp-vue:latest
+    pull_policy: never
+    init: true
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    environment:
+      <<: *laravel-env
+    volumes:
+      - storage-app-prod:/var/www/laravel/storage/app
+    command: [ "php", "artisan", "schedule:work" ]
+    networks:
+      - laravel-apache-tcp-vue-network
+    depends_on:
+      laravel-php-apache-tcp-vue:
+        condition: service_healthy
+
+  # Миграции — выполняются один раз перед запуском новой версии и завершаются
+  laravel-migrate-apache-tcp-vue:
+    image: laravel-php-apache-tcp-vue:latest
+    pull_policy: never
+    init: true
+    restart: "no"
+    environment:
+      <<: *laravel-env
+    command: [ "php", "artisan", "migrate", "--force" ]
+    networks:
+      - laravel-apache-tcp-vue-network
+    depends_on:
+      laravel-postgres-apache-tcp-vue:
+        condition: service_healthy
+
+  # База данных PostgreSQL
+  laravel-postgres-apache-tcp-vue:
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE}
+      POSTGRES_USER: ${DB_USERNAME}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    volumes:
+      - postgres-data-prod:/var/lib/postgresql
+    networks:
+      - laravel-apache-tcp-vue-network
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U $$POSTGRES_USER -d $$POSTGRES_DB" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Redis — кеш, сессии и очередь
+  laravel-redis-apache-tcp-vue:
+    image: redis:8.12.2-alpine
+    restart: unless-stopped
+    command: [ "redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}" ]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    volumes:
+      - redis-data-prod:/data
+    networks:
+      - laravel-apache-tcp-vue-network
+    healthcheck:
+      test: [ "CMD-SHELL", "redis-cli ping | grep -q PONG" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  storage-app-prod:
+  postgres-data-prod:
+  redis-data-prod:
+
+networks:
+  laravel-apache-tcp-vue-network:
+    driver: bridge

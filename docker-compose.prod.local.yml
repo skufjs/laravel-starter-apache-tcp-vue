@@ -1,0 +1,7 @@
+# Production на своей машине: добавляет к docker-compose.prod.yml открытый порт сайта.
+# Запускается вместе с ним: make up-prod
+
+services:
+  laravel-web-apache-tcp-vue:
+    ports:
+      - "${WEB_PORT:-3000}:80"

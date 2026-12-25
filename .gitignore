@@ -1,0 +1,21 @@
+# Environment
+.env
+.env.*
+!.env.example
+!.env.docker
+!.env.production.example
+
+# Logs
+*.log
+
+# IDE & Editors
+/.idea/
+/.vscode/
+/.zed
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Claude
+.claude/settings.local.json

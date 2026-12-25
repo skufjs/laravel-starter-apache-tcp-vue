@@ -1,0 +1,205 @@
+# Разработка. Запускайте через make: он передаёт сюда настройки из api/.env
+
+x-laravel-env: &laravel-env
+  XDEBUG_MODE: ${XDEBUG_MODE:-off}
+  XDEBUG_START: ${XDEBUG_START:-no}
+  XDEBUG_CLIENT_HOST: ${XDEBUG_CLIENT_HOST:-host.docker.internal}
+
+services:
+  # Сайт на Vue. Браузер видит только его: запросы /api/** Vite передаёт в Laravel
+  laravel-web-apache-tcp-vue:
+    build:
+      context: ./web
+      dockerfile: docker/node.Dockerfile
+      target: development
+    image: laravel-web-apache-tcp-vue:dev
+    pull_policy: never
+    container_name: laravel-web-apache-tcp-vue
+    init: true
+    restart: unless-stopped
+    environment:
+      API_URL: http://laravel-apache-tcp-vue
+    volumes:
+      - ./web:/app
+      - web-node-modules:/app/node_modules
+    ports:
+      - "${WEB_PORT:-3000}:5173"
+    networks:
+      - laravel-apache-tcp-vue-network
+    depends_on:
+      laravel-apache-tcp-vue:
+        condition: service_started
+    healthcheck:
+      test: [ "CMD", "node", "-e", "fetch('http://127.0.0.1:5173/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  # Apache: принимает HTTP-запросы к API и передаёт их в PHP-FPM
+  laravel-apache-tcp-vue:
+    build:
+      context: ./api
+      dockerfile: docker/httpd.Dockerfile
+      target: development
+    image: laravel-apache-tcp-vue:dev
+    pull_policy: never
+    container_name: laravel-apache-tcp-vue
+    restart: unless-stopped
+    volumes:
+      - ./api:/var/www/laravel
+    ports:
+      - "127.0.0.1:${APP_PORT:-8050}:80"
+    networks:
+      - laravel-apache-tcp-vue-network
+    depends_on:
+      laravel-php-apache-tcp-vue:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/up || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Приложение Laravel (PHP-FPM)
+  laravel-php-apache-tcp-vue:
+    build:
+      context: ./api
+      dockerfile: docker/php.Dockerfile
+      target: development
+    image: laravel-php-apache-tcp-vue:dev
+    pull_policy: never
+    container_name: laravel-php-apache-tcp-vue
+    restart: unless-stopped
+    environment:
+      <<: *laravel-env
+    volumes:
+      - ./api:/var/www/laravel
+    networks:
+      - laravel-apache-tcp-vue-network
+    depends_on:
+      laravel-postgres-apache-tcp-vue:
+        condition: service_healthy
+      laravel-redis-apache-tcp-vue:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "SCRIPT_NAME=/ping SCRIPT_FILENAME=/ping REQUEST_METHOD=GET cgi-fcgi -bind -connect 127.0.0.1:9000 | grep -q pong" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Очередь — фоновые задачи. queue:listen сам замечает правки кода
+  laravel-queue-apache-tcp-vue:
+    image: laravel-php-apache-tcp-vue:dev
+    pull_policy: never
+    container_name: laravel-queue-apache-tcp-vue
+    init: true
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    environment:
+      <<: *laravel-env
+    volumes:
+      - ./api:/var/www/laravel
+    command: [ "php", "artisan", "queue:listen", "--tries=1" ]
+    networks:
+      - laravel-apache-tcp-vue-network
+    depends_on:
+      laravel-php-apache-tcp-vue:
+        condition: service_healthy
+
+  # Планировщик — задачи по расписанию
+  laravel-scheduler-apache-tcp-vue:
+    image: laravel-php-apache-tcp-vue:dev
+    pull_policy: never
+    container_name: laravel-scheduler-apache-tcp-vue
+    init: true
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    environment:
+      <<: *laravel-env
+    volumes:
+      - ./api:/var/www/laravel
+    command: [ "php", "artisan", "schedule:work" ]
+    networks:
+      - laravel-apache-tcp-vue-network
+    depends_on:
+      laravel-php-apache-tcp-vue:
+        condition: service_healthy
+
+  # База данных PostgreSQL
+  laravel-postgres-apache-tcp-vue:
+    image: postgres:18.7-alpine
+    container_name: laravel-postgres-apache-tcp-vue
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE}
+      POSTGRES_USER: ${DB_USERNAME}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${DB_FORWARD_PORT:-5432}:5432"
+    networks:
+      - laravel-apache-tcp-vue-network
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U $$POSTGRES_USER -d $$POSTGRES_DB" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Redis — кеш, сессии и очередь
+  laravel-redis-apache-tcp-vue:
+    image: redis:8.12.2-alpine
+    container_name: laravel-redis-apache-tcp-vue
+    restart: unless-stopped
+    command: [ "redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-}" ]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+    volumes:
+      - redis-data:/data
+    ports:
+      - "127.0.0.1:${REDIS_FORWARD_PORT:-6379}:6379"
+    networks:
+      - laravel-apache-tcp-vue-network
+    healthcheck:
+      test: [ "CMD-SHELL", "redis-cli ping | grep -q PONG" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Только для разработки: интерфейс управления БД (pgAdmin)
+  laravel-pgadmin-apache-tcp-vue:
+    image: dpage/pgadmin4:9.20
+    container_name: laravel-pgadmin-apache-tcp-vue
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
+    ports:
+      - "127.0.0.1:${PGADMIN_PORT:-8080}:80"
+    networks:
+      - laravel-apache-tcp-vue-network
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/misc/ping" ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      laravel-postgres-apache-tcp-vue:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  redis-data:
+  web-node-modules:
+
+networks:
+  laravel-apache-tcp-vue-network:
+    driver: bridge

@@ -1,0 +1,37 @@
+# Git, IDE, документация
+.git
+.gitignore
+.gitattributes
+.editorconfig
+.idea/
+.vscode/
+*.md
+
+# Docker (docker/php и настройки сервера нужны внутри образа)
+docker/*.Dockerfile
+.dockerignore
+
+# Переменные окружения (секреты!)
+.env
+.env.*
+
+# Устанавливается внутри образа
+vendor/
+node_modules/
+
+# Тесты
+tests/
+phpunit.xml
+.phpunit.cache/
+.phpunit.result.cache
+
+# Создаётся во время работы
+bootstrap/cache/*.php
+storage/app/
+storage/logs/
+storage/framework/
+public/storage
+database/*.sqlite
+
+# OS
+.DS_Store

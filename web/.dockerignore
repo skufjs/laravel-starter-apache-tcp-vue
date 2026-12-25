@@ -1,0 +1,25 @@
+# Git, IDE, документация
+.git
+.gitignore
+.idea/
+.vscode/
+*.md
+
+# Docker (docker/nginx нужен внутри образа)
+docker/*.Dockerfile
+.dockerignore
+
+# Переменные окружения (секреты!)
+.env
+.env.*
+
+# Собирается и устанавливается внутри образа
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.eslintcache
+
+# Логи и OS
+*.log
+.DS_Store
