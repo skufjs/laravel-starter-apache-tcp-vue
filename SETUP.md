@@ -138,6 +138,37 @@ make setup
 
 В pgAdmin при добавлении сервера укажите host `laravel-postgres-apache-tcp-vue`, порт `5432`, а логин и пароль — из `api/.env`.
 
+### Шаг 5. Установка Laravel Boost
+
+[Laravel Boost](https://laravel.com/docs/boost) помогает ИИ-агентам (Claude Code, Codex и другим): даёт им правила и скиллы по Laravel и MCP-сервер, через который видно базу и логи. Это пакет для разработки, в production он не ставится.
+
+Контейнеры должны быть запущены (шаг 4). Выполните в папке проекта:
+
+```bash
+make composer-require PACKAGE="laravel/boost --dev"
+
+EXEC="docker compose --env-file api/.env exec -T laravel-php-apache-tcp-vue"
+docker compose --env-file api/.env exec \
+  -e BOOST_PHP_EXECUTABLE_PATH="$EXEC php" \
+  -e BOOST_COMPOSER_EXECUTABLE_PATH="$EXEC composer" \
+  -e BOOST_VENDOR_BIN_EXECUTABLE_PATH="$EXEC vendor/bin/" \
+  laravel-php-apache-tcp-vue php artisan boost:install
+```
+
+Установщик спросит, что включить и для каких агентов.
+
+- **Зачем переменные `BOOST_*`.** Агент работает на вашем компьютере, а PHP — в контейнере. С ними Boost запишет в правила и `.mcp.json` команды через Docker. В `.env` их не добавляйте: MCP-сервер работает внутри контейнера, где команды `docker` нет.
+- **После обновления пакетов** обновите правила той же командой, заменив `boost:install` на `boost:update`.
+
+Boost создаёт файлы в `api/`, а агента обычно открывают в корне проекта. Скопируйте настройку MCP в корень — для того агента, которым пользуетесь:
+
+```bash
+cp api/.mcp.json .                                        # Claude Code
+mkdir -p .codex && cp api/.codex/config.toml .codex/      # Codex
+```
+
+Правила и скиллы остаются в `api/`: Claude Code подхватывает их, когда работает с файлами в этой папке.
+
 ---
 
 ## Работа с окружениями
